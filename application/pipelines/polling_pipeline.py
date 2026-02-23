@@ -5,10 +5,13 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
+
+import httpx
 
 from config.settings import Settings
 from infrastructure.graph.mail_client import GraphMailClient
+from infrastructure.graph.token_provider import GraphTokenTransientError
 from infrastructure.runners.service2_runner import Service2Runner
 from infrastructure.runners.service3_runner import Service3Runner
 
@@ -24,23 +27,50 @@ class PollingPipeline:
     runner3: Service3Runner
 
     def run_forever(self, settings: Settings) -> None:
-        mailbox = settings.mailbox_address
-
-        # ✅ Comprobación explícita de SOURCE_FOLDER
-        self.graph.assert_folder_accessible(mailbox, settings.source_folder)
-
-        # ✅ Comprobación/creación de carpetas de procesado y errores
-        processed_id = self.graph.ensure_folder(mailbox, settings.folder_procesados)
-        errors_id = self.graph.ensure_folder(mailbox, settings.folder_errores)
-        logger.info("Folders OK. processed_id=%s errors_id=%s", processed_id, errors_id)
+        """
+        Bucle infinito:
+        - Primero bootstrap (carpetas) con reintento ante fallos transitorios.
+        - Luego polling normal.
+        """
+        processed_id, errors_id = self._bootstrap_with_retry(settings)
 
         while True:
             try:
                 self._run_once(settings, processed_id, errors_id)
+
+            except (httpx.HTTPError, GraphTokenTransientError) as exc:
+                # Red/DNS/TLS/429/5xx en Graph o token
+                logger.warning("Fallo transitorio de red/Graph (se continuará): %s", exc)
+
             except Exception:
                 logger.exception("Fallo en ciclo (se continuará).")
 
             time.sleep(settings.poll_interval_s)
+
+    def _bootstrap_with_retry(self, settings: Settings) -> Tuple[str, str]:
+        """
+        Inicializa acceso a carpetas. Si hay problemas transitorios de red/tokens,
+        reintenta sin matar el servicio.
+        """
+        mailbox = settings.mailbox_address
+        sleep_s = min(15, max(3, settings.poll_interval_s // 4))
+
+        while True:
+            try:
+                self.graph.assert_folder_accessible(mailbox, settings.source_folder)
+                processed_id = self.graph.ensure_folder(mailbox, settings.folder_procesados)
+                errors_id = self.graph.ensure_folder(mailbox, settings.folder_errores)
+                logger.info("Folders OK. processed_id=%s errors_id=%s", processed_id, errors_id)
+                return processed_id, errors_id
+
+            except (httpx.HTTPError, GraphTokenTransientError) as exc:
+                logger.warning("Bootstrap Graph falló (transitorio). Reintentando: %s", exc)
+                time.sleep(sleep_s)
+
+            except Exception:
+                # Fallo “duro” (credenciales mal, permisos, folder no existe, etc.)
+                logger.exception("Bootstrap Graph falló (no recuperable). Abortando.")
+                raise
 
     @staticmethod
     def _is_supported_filename(filename: str) -> bool:
@@ -99,7 +129,6 @@ class PollingPipeline:
                 logger.warning("Email sin adjuntos relevantes. id=%s", msg_id)
                 ok_email = False
 
-            # Procesar adjuntos relevantes
             for a in relevant:
                 if not ok_email:
                     break
@@ -125,7 +154,6 @@ class PollingPipeline:
                         context=context,
                     )
 
-                    # Garantizar sha256 para idempotencia en servicio 3
                     meta = envelope.get("meta") or {}
                     meta["source_sha256"] = meta.get("source_sha256") or sha256
                     envelope["meta"] = meta
@@ -140,7 +168,6 @@ class PollingPipeline:
                     ok_email = False
                     logger.exception("Fallo adjunto. email=%s att=%s err=%s", msg_id, name, exc)
 
-            # Mover email
             try:
                 if ok_email:
                     self.graph.move_message(mailbox, msg_id, processed_id)

@@ -26,14 +26,15 @@ def main() -> int:
     graph = GraphMailClient(tp, timeout_s=settings.http_timeout_s)
 
     runner2 = Service2Runner(
-        settings.service2_cmd,
+        cmd=settings.service2_cmd,
         timeout_s=settings.service2_timeout_s,
-        workdir=settings.service2_workdir,
+        workdir=Path(settings.service2_workdir),
     )
+
     runner3 = Service3Runner(
-        settings.service3_cmd,
+        cmd=settings.service3_cmd,
         timeout_s=settings.service3_timeout_s,
-        workdir=settings.service3_workdir,
+        workdir=Path(settings.service3_workdir),
     )
 
     PollingPipeline(graph=graph, runner2=runner2, runner3=runner3).run_forever(settings)

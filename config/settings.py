@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -19,8 +20,11 @@ class Settings(BaseSettings):
     max_emails: int = Field(10, alias="MAX_EMAILS")
     max_attachment_mb: int = Field(25, alias="MAX_ATTACHMENT_MB")
 
-    service2_cmd: str = Field(..., alias="SERVICE2_CMD")
-    service3_cmd: str = Field(..., alias="SERVICE3_CMD")
+    service2_cmd: str = Field(alias="SERVICE2_CMD")
+    service2_cwd: Path = Field(alias="SERVICE2_CWD")
+
+    service3_cmd: str = Field(alias="SERVICE3_CMD")
+    service3_cwd: Path = Field(alias="SERVICE3_CWD")
 
     # ✅ NUEVO: working directory para que python encuentre los módulos con -m
     service2_workdir: str | None = Field(None, alias="SERVICE2_WORKDIR")
